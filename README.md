@@ -1,6 +1,6 @@
 # mimir
 
-![mimir board view](docs/screenshot.png)
+![mimir run view](docs/screenshot.png)
 
 A keyboard-first terminal multiplexer for coding agents (Claude Code, `agy`), with a
 build factory that turns a request into a reviewed pull request.
