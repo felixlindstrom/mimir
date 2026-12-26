@@ -1,0 +1,19 @@
+[package]
+name = "mimir-daemon"
+description = "The mimir daemon: PTYs, worktrees, agent adapters, state."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+libc.workspace = true
+mimir-core.workspace = true
+notify-rust.workspace = true
+portable-pty.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+vt100.workspace = true
