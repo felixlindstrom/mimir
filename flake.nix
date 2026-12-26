@@ -12,9 +12,9 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # CLIs the daemon shells out to (worktrees, diffs, PRs). Appended (--suffix) so a
-        # user-installed git/gh on PATH wins.
-        runtimeBinPath = pkgs.lib.makeBinPath [ pkgs.git pkgs.gh ];
+        # CLIs the daemon shells out to (worktrees, diffs, PRs, plan limits). Appended
+        # (--suffix) so user-installed ones on PATH win.
+        runtimeBinPath = pkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.curl ];
 
         craneLib = crane.mkLib pkgs;
 
