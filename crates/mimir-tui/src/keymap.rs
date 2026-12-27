@@ -512,7 +512,7 @@ impl Action {
             RunAttach => "Attach to the focused worker (or orchestrator)",
             RunLog => "Focus the activity log (j/k scroll, esc leaves)",
             RunDiff => "Show the worktree diff",
-            RunMessage => "Message the focused worker (or orchestrator)",
+            RunMessage => "Message the orchestrator",
             RunAnswer => {
                 "Respond to what the run is waiting on (agent question, escalation, follow-up plan)"
             }
@@ -526,8 +526,10 @@ impl Action {
             RunAbort => "Abort an active run, or archive a finished one",
             RunNextFinding => "Select next finding",
             RunPrevFinding => "Select previous finding",
-            RunPrevWorker => "Focus the worker to the left (or none: the orchestrator)",
-            RunNextWorker => "Focus the worker to the right",
+            RunPrevWorker => "Focus the worker to the left; at the left edge, back to the sidebar",
+            RunNextWorker => {
+                "Focus the worker to the right; from the sidebar, into the page as it is"
+            }
             RunArchive => "Archive a finished run (stops its orchestrator)",
             RunPlan => "Show the run's plan: tasks, workers, files and details",
             RunOptions | GateOptions => "Change run options (review, merge plan)",
@@ -549,8 +551,8 @@ impl Action {
             HubCard(n) => return format!("Focus card {n} (again: open it)"),
             HubNext => "Focus the next card",
             HubPrev => "Focus the previous card",
-            HubLeft => "Focus the card to the left",
-            HubRight => "Focus the card to the right",
+            HubLeft => "Focus the card to the left; at the left edge, back to the sidebar",
+            HubRight => "Focus the card to the right; from the sidebar, into the page as it is",
             HubOrchestrator => "Open the orchestrator",
             HubCloseChild => "Close the focused child (its worktree stays)",
             HubLog => "Show the whole activity log (j/k scroll, esc leaves)",

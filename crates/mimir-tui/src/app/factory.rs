@@ -366,14 +366,18 @@ impl App {
         self.mode = Mode::Normal;
         self.after_select();
         let k = |a: Action| self.keymap.keys_for(a).first().cloned().unwrap_or_default();
+        let typing = if self.watch_only() {
+            "watch only".to_string()
+        } else {
+            format!("{} to type", k(Action::Focus))
+        };
         let home = if self.selected_run().is_some() {
             "run"
         } else {
             "hub"
         };
         self.notice(format!(
-            "{label}: {} to type, {} back to the {home}",
-            k(Action::Focus),
+            "{label}: {typing}, {} back to the {home}",
             k(Action::Back)
         ));
     }
@@ -594,15 +598,12 @@ impl App {
                 self.show_diff(format!("{} {}", r.short_id(), r.title))
             }
             Action::RunMessage => {
-                let ui = self.run_ui_for(&run_id);
-                let target = match ui.worker.and_then(|i| r.workers.get(i)) {
-                    Some(w) => Some((w.pane_id.clone(), w.name.clone())),
-                    None => r
-                        .orchestrator_pane
-                        .clone()
-                        .map(|p| (p, "orchestrator".to_string()))
-                        .or_else(|| r.reviewer_pane.clone().map(|p| (p, "reviewer".to_string()))),
-                };
+                // Workers are never written to, whichever is focused.
+                let target = r
+                    .orchestrator_pane
+                    .clone()
+                    .map(|p| (p, "orchestrator".to_string()))
+                    .or_else(|| r.reviewer_pane.clone().map(|p| (p, "reviewer".to_string())));
                 match target {
                     Some((pane_id, target)) => {
                         self.modal = Some(Modal::Message {
@@ -656,19 +657,35 @@ impl App {
                 if self.screen() != Screen::Run {
                     return;
                 }
-                self.focus_page();
                 // The run page draws at most nine workers.
                 let n = r.workers.len().min(9);
-                if n == 0 {
+                if a == Action::RunNextWorker {
+                    // From the sidebar it only enters the page: no worker gets selected,
+                    // and a selected one stays.
+                    if !self.page_focused() {
+                        self.focus_page();
+                    } else if n > 0 {
+                        let ui = self.run_ui_mut().expect("run selected");
+                        ui.worker = Some(match ui.worker.filter(|&i| i < n) {
+                            None => 0,
+                            Some(i) => (i + 1).min(n - 1),
+                        });
+                    }
+                    return;
+                }
+                // Left never enters the page: the sidebar is already the leftmost place.
+                if !self.page_focused() || self.run_ui_for(&run_id).log_focus {
                     return;
                 }
                 let ui = self.run_ui_mut().expect("run selected");
-                ui.worker = match (a, ui.worker) {
-                    (Action::RunNextWorker, None) => Some(0),
-                    (Action::RunNextWorker, Some(i)) => Some((i + 1).min(n - 1)),
-                    (_, Some(i)) => i.checked_sub(1),
-                    (_, None) => None,
-                };
+                let was = ui.worker.filter(|_| n > 0);
+                if n > 0 {
+                    ui.worker = was.and_then(|i| i.checked_sub(1));
+                }
+                // From the first worker (or none) it goes back to the sidebar.
+                if was.is_none_or(|i| i == 0) {
+                    self.page_focus = None;
+                }
             }
             Action::RunNextFinding | Action::RunPrevFinding => {
                 self.focus_page();
@@ -2004,14 +2021,14 @@ mod tests {
         app.handle_key(code(KeyCode::Esc));
         assert_eq!(app.screen(), Screen::Run);
         assert!(app.attached.is_none());
-        // Message the focused worker.
+        // With a worker focused, the message still goes to the orchestrator.
         app.handle_key(key('m'));
         for c in "hi".chars() {
             app.handle_key(key(c));
         }
         app.handle_key(alt_enter());
         assert!(matches!(app.outbox.last(),
-            Some(ClientMsg::MessageAgent { pane_id, text, .. }) if pane_id == "r1-w2" && text == "hi"));
+            Some(ClientMsg::MessageAgent { pane_id, text, .. }) if pane_id == "r1-orch" && text == "hi"));
         // Override the selected (first) finding; the overridden one is refused.
         app.handle_key(key('x'));
         assert!(
@@ -2217,6 +2234,65 @@ mod tests {
     }
 
     #[test]
+    fn l_from_the_sidebar_keeps_the_worker() {
+        for right in [key('l'), code(KeyCode::Right)] {
+            let mut app = app();
+            select(&mut app, "r1aaaaaa");
+            let worker = |app: &App| app.run_ui_for("r1aaaaaa").worker;
+            // Entering selects none; the next one takes the first.
+            app.handle_key(right);
+            assert_eq!((app.page_focused(), worker(&app)), (true, None));
+            app.handle_key(right);
+            assert_eq!(worker(&app), Some(0));
+            app.handle_key(right);
+            assert_eq!(worker(&app), Some(1));
+            app.handle_key(code(KeyCode::Esc));
+            app.handle_key(right);
+            assert_eq!((app.page_focused(), worker(&app)), (true, Some(1)));
+        }
+    }
+
+    #[test]
+    fn only_the_orchestrator_is_written_to() {
+        let target = |app: &App| match &app.modal {
+            Some(Modal::Message { pane_id, .. }) => pane_id.clone(),
+            m => panic!("no message modal: {m:?}"),
+        };
+        let mut app = app();
+        select(&mut app, "r1aaaaaa");
+        let orch = app
+            .selected_run()
+            .unwrap()
+            .orchestrator_pane
+            .clone()
+            .unwrap();
+        // l, then m and Enter, reach the orchestrator.
+        app.handle_key(key('l'));
+        app.handle_key(key('m'));
+        assert_eq!(target(&app), orch);
+        app.handle_key(code(KeyCode::Esc));
+        app.handle_key(code(KeyCode::Enter));
+        assert_eq!(app.attached.as_deref(), Some(orch.as_str()));
+        assert!(!app.watch_only());
+        app.handle_key(code(KeyCode::Esc));
+        // With a worker focused m still does.
+        app.handle_key(key('l'));
+        app.handle_key(key('m'));
+        assert_eq!(target(&app), orch);
+        app.handle_key(code(KeyCode::Esc));
+        // Its pane can be watched, not typed into.
+        app.handle_key(code(KeyCode::Enter));
+        assert_eq!(app.attached.as_deref(), Some("r1-w1"));
+        assert!(app.watch_only());
+        app.outbox.clear();
+        app.handle_key(key('i'));
+        app.handle_key(code(KeyCode::Enter));
+        app.handle_paste("hello");
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.outbox.is_empty(), "{:?}", app.outbox);
+    }
+
+    #[test]
     fn run_page_focus() {
         let mut app = app();
         select(&mut app, "r1aaaaaa");
@@ -2232,17 +2308,35 @@ mod tests {
         // h/l move over the workers, down to none (the orchestrator).
         let ui = |app: &App| app.run_ui_for("r1aaaaaa");
         app.handle_key(key('l'));
-        assert_eq!((ui(&app).worker, app.page_focused()), (Some(0), true));
+        assert_eq!((ui(&app).worker, app.page_focused()), (None, true));
         for _ in 0..workers + 1 {
             app.handle_key(key('l'));
         }
         assert_eq!(ui(&app).worker, Some(workers - 1), "no wrap");
-        for _ in 0..workers {
+        for _ in 1..workers {
             app.handle_key(key('h'));
         }
-        assert_eq!(ui(&app).worker, None);
+        assert_eq!((ui(&app).worker, app.page_focused()), (Some(0), true));
+        // The open log keeps h.
+        app.handle_key(key('L'));
+        app.handle_key(key('h'));
+        assert_eq!((ui(&app).worker, app.page_focused()), (Some(0), true));
+        app.handle_key(key('L'));
+        // From the first worker h clears it and leaves.
+        app.handle_key(key('h'));
+        assert_eq!((ui(&app).worker, app.page_focused()), (None, false));
+        app.handle_key(key('h'));
         app.handle_key(code(KeyCode::Left));
-        assert_eq!(ui(&app).worker, None);
+        assert_eq!((&app.sel, &app.page_focus), (&here, &None));
+        app.handle_key(key('j'));
+        assert_ne!(app.sel, here);
+        app.handle_key(key('k'));
+        // Without a focused worker it leaves too.
+        app.handle_key(code(KeyCode::Tab));
+        assert!(app.page_focused());
+        app.handle_key(key('h'));
+        assert!(!app.page_focused());
+        app.handle_key(code(KeyCode::BackTab));
         // j/k move over the findings.
         app.handle_key(key('j'));
         assert_eq!(ui(&app).finding, 1);
@@ -2266,6 +2360,19 @@ mod tests {
         app.handle_server(crate::protocol::ServerMsg::State(st));
         app.handle_key(key('j'));
         assert_eq!(app.sel, here);
+        // Without workers h leaves.
+        let mut st = app.state.clone();
+        st.runs
+            .iter_mut()
+            .find(|r| r.id == "r1aaaaaa")
+            .unwrap()
+            .workers
+            .clear();
+        app.handle_server(crate::protocol::ServerMsg::State(st));
+        app.handle_key(key('h'));
+        assert!(!app.page_focused());
+        app.handle_key(key('l'));
+        assert!(app.page_focused());
         // Esc: out of the page, then to the board.
         app.handle_key(code(KeyCode::Esc));
         assert_eq!((app.screen(), app.page_focused()), (Screen::Run, false));

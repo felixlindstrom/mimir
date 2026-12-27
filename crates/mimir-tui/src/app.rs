@@ -876,10 +876,42 @@ impl App {
             && self.page_focus == self.sel
     }
 
-    /// The keys go somewhere other than the sidebar: a focused page, the board's
-    /// content level or a pane being typed in.
+    /// A pane opened from a run page or a hub's overview is shown. It keeps the keys like
+    /// a focused page: j/k stay off the sidebar, h on the first tab goes back.
+    fn in_page_pane(&self) -> bool {
+        self.screen() == Screen::Pane && self.run_pane.is_some()
+    }
+
+    /// The pane shown is a run's worker or a hub's child. It can be read and scrolled, but
+    /// nothing is typed into it: only orchestrators are written to.
+    pub fn watch_only(&self) -> bool {
+        let (Some(s), Some(p)) = (self.view_session(), self.active_pane()) else {
+            return false;
+        };
+        s.hub
+            .as_ref()
+            .is_some_and(|h| h.children.iter().any(|c| c.pane_id == p.id))
+            || s.run_id
+                .as_deref()
+                .and_then(|id| self.state.run(id))
+                .is_some_and(|r| r.workers.iter().any(|w| w.pane_id == p.id))
+    }
+
+    /// Start typing into the attached pane.
+    fn enter_insert(&mut self) {
+        if self.watch_only() {
+            self.notice("Watch only: write to the orchestrator");
+        } else {
+            self.mode = Mode::Insert;
+            self.set_scroll(0);
+        }
+    }
+
+    /// The keys go somewhere other than the sidebar: a focused page or a pane opened from
+    /// one, the board's content level or a pane being typed in.
     pub fn sidebar_away(&self) -> bool {
         self.page_focused()
+            || self.in_page_pane()
             || self.mode == Mode::Insert
             || (self.screen() == Screen::Board && self.board.focus == BoardFocus::Content)
     }
@@ -894,7 +926,9 @@ impl App {
     /// j/k (and up/down) on a focused page.
     fn page_vertical(&mut self, down: bool) {
         match self.screen() {
-            Screen::Hub => self.hub_move(if down { hub::Dir::Down } else { hub::Dir::Up }),
+            Screen::Hub => {
+                self.hub_move(if down { hub::Dir::Down } else { hub::Dir::Up });
+            }
             Screen::Run => self.factory_action(if down {
                 Action::RunNextFinding
             } else {
@@ -1231,7 +1265,7 @@ impl App {
                 self.send(ClientMsg::Detach);
             }
         }
-        if self.attached.is_none() && self.mode == Mode::Insert {
+        if self.mode == Mode::Insert && (self.attached.is_none() || self.watch_only()) {
             self.mode = Mode::Normal;
         }
     }
@@ -1514,7 +1548,7 @@ impl App {
             self.pending_focus = None;
             self.modal = None;
             self.select_session(&id);
-            if self.attached.is_some() {
+            if self.attached.is_some() && !self.watch_only() {
                 self.mode = Mode::Insert;
             }
         }
@@ -1823,6 +1857,21 @@ impl App {
                 if self.page_focused() && matches!(a, Action::SelectNext | Action::SelectPrev) {
                     return self.page_vertical(a == Action::SelectNext);
                 }
+                let mut a = a;
+                if self.in_page_pane() {
+                    match a {
+                        Action::SelectNext | Action::SelectPrev => return,
+                        // Nothing left of the first tab: back to the page.
+                        Action::PrevPane
+                            if self
+                                .view_session()
+                                .is_some_and(|s| self.active_pane_index(s) == 0) =>
+                        {
+                            a = Action::Back;
+                        }
+                        _ => {}
+                    }
+                }
                 let a = if self.screen() == Screen::Board {
                     match self.board_focus_action(a) {
                         Some(a) => a,
@@ -1993,8 +2042,7 @@ impl App {
                 if let Some(Sel::Project(_)) = self.sel {
                     self.run_action(Action::ToggleCollapse);
                 } else if self.attached.is_some() {
-                    self.mode = Mode::Insert;
-                    self.set_scroll(0);
+                    self.enter_insert();
                 } else {
                     let k = self
                         .keymap

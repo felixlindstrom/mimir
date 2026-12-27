@@ -268,13 +268,23 @@ impl App {
                 }
                 None => self.notice(format!("No card {n}")),
             },
+            // Never enters the page: the sidebar is already the leftmost place. With
+            // nothing further left it goes back there, as the leader does.
             Action::HubLeft => {
-                self.focus_page();
-                self.hub_move(Dir::Left);
+                if self.page_focused()
+                    && !self.hub_ui_for(&s.id).show_log
+                    && !self.hub_move(Dir::Left)
+                {
+                    self.page_focus = None;
+                }
             }
+            // From the sidebar it only enters the page, on the card already selected.
             Action::HubRight => {
-                self.focus_page();
-                self.hub_move(Dir::Right);
+                if self.page_focused() {
+                    self.hub_move(Dir::Right);
+                } else {
+                    self.focus_page();
+                }
             }
             Action::HubNext | Action::HubPrev => {
                 self.focus_page();
@@ -327,10 +337,13 @@ impl App {
         }
     }
 
-    /// Move the card focus the way the cards are laid out on screen.
-    pub(super) fn hub_move(&mut self, dir: Dir) {
-        let Some(s) = self.selected_hub() else { return };
-        let Some(h) = &s.hub else { return };
+    /// Move the card focus the way the cards are laid out on screen. False when there is
+    /// nothing that way.
+    pub(super) fn hub_move(&mut self, dir: Dir) -> bool {
+        let Some(s) = self.selected_hub() else {
+            return false;
+        };
+        let Some(h) = &s.hub else { return false };
         let v = cards(h);
         let focus = self.hub_focus(&s.id, h);
         let i = v.iter().position(|f| *f == focus).unwrap_or(0);
@@ -338,6 +351,7 @@ impl App {
         let next = grid_step(i, v.len(), live_cards(h), cols, dir);
         let (id, f) = (s.id.clone(), v[next].clone());
         self.focus_hub_card(&id, f);
+        next != i
     }
 
     fn focus_hub_card(&mut self, session_id: &str, f: HubFocus) {
@@ -1009,7 +1023,6 @@ pub mod tests {
         assert_eq!(press(&mut app, 'k'), sub("a2"));
         assert_eq!(press(&mut app, 'k'), sub("a1"));
         assert_eq!(press(&mut app, 'k'), HubFocus::Orchestrator);
-        assert_eq!(press(&mut app, 'h'), HubFocus::Orchestrator);
         app.handle_key(code(KeyCode::Right));
         app.handle_key(code(KeyCode::Down));
         assert_eq!((focus(&app), &app.sel), (sub("a1"), &here));
@@ -1065,7 +1078,7 @@ pub mod tests {
             assert_eq!((app.screen(), app.page_focused()), (Screen::Hub, false));
         }
         // Opened from a focused page, the focus is still there afterwards.
-        app.handle_key(key('h'));
+        app.handle_key(key('l'));
         app.handle_key(code(KeyCode::Enter));
         assert_eq!(app.screen(), Screen::Pane);
         app.handle_key(code(KeyCode::Esc));
@@ -1077,6 +1090,118 @@ pub mod tests {
         assert_eq!(app.hub_ui_for("h1").log_scroll, 2);
         app.handle_key(code(KeyCode::Esc));
         assert!(app.page_focused() && !app.hub_ui_for("h1").show_log);
+    }
+
+    #[test]
+    fn h_at_the_left_edge_goes_back_to_the_sidebar() {
+        let sub = |id: &str| HubFocus::Subagent(id.into());
+        let here = Some(Sel::Session("h1".into()));
+        let mut app = hub_app();
+        // Cards: orchestrator c1 c2 / a1, then finished a2 c3.
+        app.set_term_size(160, 50);
+        // h doesn't enter.
+        app.handle_key(key('h'));
+        app.handle_key(code(KeyCode::Left));
+        assert_eq!(
+            (app.page_focused(), focus(&app)),
+            (false, HubFocus::Orchestrator)
+        );
+        assert_eq!(app.sel, here);
+        // l from the sidebar only enters; the next one moves. From the second column h
+        // moves and stays.
+        app.handle_key(key('l'));
+        assert_eq!(
+            (app.page_focused(), focus(&app)),
+            (true, HubFocus::Orchestrator)
+        );
+        app.handle_key(key('l'));
+        assert_eq!(focus(&app), child("c1"));
+        app.handle_key(key('h'));
+        assert_eq!(
+            (app.page_focused(), focus(&app)),
+            (true, HubFocus::Orchestrator)
+        );
+        // From the first column of the first and of a later row, and from a finished
+        // card, it leaves with the card kept.
+        let leaves = |app: &mut App, card: HubFocus| {
+            assert_eq!((app.page_focused(), focus(app)), (true, card.clone()));
+            app.handle_key(key('h'));
+            assert_eq!((app.page_focused(), focus(app)), (false, card));
+            assert_eq!(app.sel, here);
+        };
+        leaves(&mut app, HubFocus::Orchestrator);
+        app.handle_key(key('4'));
+        leaves(&mut app, sub("a1"));
+        app.handle_key(key('5'));
+        leaves(&mut app, sub("a2"));
+        // One column.
+        app.set_term_size(70, 80);
+        app.handle_key(key('2'));
+        leaves(&mut app, child("c1"));
+        // The list.
+        app.set_term_size(160, 18);
+        app.handle_key(key('3'));
+        leaves(&mut app, child("c2"));
+        // The shown log keeps the page.
+        app.handle_key(code(KeyCode::Tab));
+        app.handle_key(key('L'));
+        app.handle_key(key('h'));
+        assert!(app.page_focused() && app.hub_ui_for("h1").show_log);
+        app.handle_key(key('L'));
+        // Repeating it changes nothing; j then moves the sidebar.
+        app.set_term_size(70, 80);
+        app.handle_key(key('h'));
+        app.handle_key(key('h'));
+        app.handle_key(key('h'));
+        assert_eq!((&app.sel, &app.page_focus), (&here, &None));
+        app.handle_key(key('k'));
+        assert_ne!(app.sel, here);
+    }
+
+    #[test]
+    fn a_pane_opened_from_the_page_keeps_the_keys() {
+        let here = Some(Sel::Session("h1".into()));
+        let mut app = hub_app();
+        app.handle_key(key('O'));
+        assert!(app.sidebar_away());
+        // j/k and the arrows leave the sidebar alone.
+        for k in [key('j'), key('k'), code(KeyCode::Down), code(KeyCode::Up)] {
+            app.handle_key(k);
+            assert_eq!((&app.sel, app.screen()), (&here, Screen::Pane));
+        }
+        // h goes to the tab on the left, and from the first one back to the overview.
+        app.handle_key(key('l'));
+        assert_eq!(app.attached.as_deref(), Some("h1-c1"));
+        app.handle_key(key('h'));
+        assert_eq!(app.attached.as_deref(), Some("h1-p1"));
+        app.handle_key(key('h'));
+        assert_eq!((app.screen(), app.sidebar_away()), (Screen::Hub, false));
+        // A normal session's pane is not opened from a page.
+        app.select_session("s1");
+        assert!(!app.sidebar_away());
+        app.handle_key(key('j'));
+        assert_ne!(app.sel, Some(Sel::Session("s1".into())));
+    }
+
+    #[test]
+    fn l_from_the_sidebar_keeps_the_card() {
+        let mut app = hub_app();
+        app.set_term_size(160, 50);
+        for right in [key('l'), code(KeyCode::Right)] {
+            app.handle_key(right);
+            assert_eq!(
+                (app.page_focused(), focus(&app)),
+                (true, HubFocus::Orchestrator)
+            );
+            app.handle_key(right);
+            assert_eq!(focus(&app), child("c1"));
+            app.handle_key(code(KeyCode::Esc));
+            app.handle_key(right);
+            assert_eq!((app.page_focused(), focus(&app)), (true, child("c1")));
+            app.handle_key(key('h'));
+            app.handle_key(key('h'));
+            assert!(!app.page_focused());
+        }
     }
 
     #[test]

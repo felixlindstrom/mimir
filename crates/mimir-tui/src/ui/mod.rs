@@ -871,9 +871,13 @@ pub fn footer_hint(app: &App) -> String {
         } else {
             "hub"
         };
+        let insert = if app.watch_only() {
+            "watch only".to_string()
+        } else {
+            format!("{} insert", k(Action::Focus))
+        };
         return format!(
-            "{} insert · {} back to the {home} · 1-9 panes · {} help",
-            k(Action::Focus),
+            "{insert} · {} back to the {home} · h/l 1-9 panes · {} help",
             k(Action::Back),
             k(Action::Help)
         );
@@ -928,16 +932,8 @@ pub fn footer_hint(app: &App) -> String {
     let mut seen_family = vec![];
     // The keys that move into the page come first, so that they aren't cut off.
     match screen {
-        Screen::Hub => parts.push(format!(
-            "{}/{} into cards",
-            k(Action::HubLeft),
-            k(Action::HubRight)
-        )),
-        Screen::Run => parts.push(format!(
-            "{}/{} into page",
-            k(Action::RunPrevWorker),
-            k(Action::RunNextWorker)
-        )),
+        Screen::Hub => parts.push(format!("{} into cards", k(Action::HubRight))),
+        Screen::Run => parts.push(format!("{} into page", k(Action::RunNextWorker))),
         _ => {}
     }
     for a in app.keymap.actions_in(ctx) {
@@ -2815,7 +2811,7 @@ mod tests {
         };
         let (bg, s) = selected(&app);
         assert_eq!(bg, theme::SELECTED_BG);
-        assert!(s.contains("h/l into page"), "{s}");
+        assert!(s.contains("l into page") && !s.contains("h/l into"), "{s}");
         press(&mut app, KeyCode::Char('l'));
         let (bg, s) = selected(&app);
         dump("run page-focused", &s);
