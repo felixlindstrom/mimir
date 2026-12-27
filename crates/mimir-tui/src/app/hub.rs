@@ -19,6 +19,35 @@ pub enum HubFocus {
     Subagent(String),
 }
 
+/// A move across the cards as they are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where a move from card `i` of `n` ends up. The first `n_live` cards form a grid of
+/// `cols` columns (one for the list); the finished ones are lines below it. No wrap-around.
+fn grid_step(i: usize, n: usize, n_live: usize, cols: usize, dir: Dir) -> usize {
+    let cols = cols.max(1);
+    let live = i < n_live;
+    match dir {
+        Dir::Left if live && !i.is_multiple_of(cols) => i - 1,
+        Dir::Right if live && i % cols + 1 < cols && i + 1 < n_live => i + 1,
+        Dir::Down if live && i + cols < n_live => i + cols,
+        // A shorter last row is entered at its end.
+        Dir::Down if live && i / cols < (n_live - 1) / cols => n_live - 1,
+        // From the last row to the first finished one, then down those.
+        Dir::Down if live && n_live < n => n_live,
+        Dir::Down if !live && i + 1 < n => i + 1,
+        Dir::Up if live && i >= cols => i - cols,
+        Dir::Up if !live => i.saturating_sub(1),
+        _ => i,
+    }
+}
+
 /// Overview state of one hub (kept while the client runs).
 #[derive(Clone, Debug, Default)]
 pub struct HubUi {
@@ -27,6 +56,16 @@ pub struct HubUi {
     pub log_scroll: usize,
     /// The log fills the screen and takes the scroll keys.
     pub show_log: bool,
+}
+
+/// The number of cards that are not finished: they come first in [`cards`].
+pub fn live_cards(h: &Hub) -> usize {
+    let running = h
+        .subagents
+        .iter()
+        .filter(|a| a.state == SubagentState::Running)
+        .count();
+    1 + h.open_children().count() + running
 }
 
 /// The overview's cards in order: the orchestrator, open children, running subagents, then
@@ -219,11 +258,26 @@ impl App {
             Action::HubOpen => self.open_hub_card(&s, h, &focus),
             Action::HubOrchestrator => self.open_hub_card(&s, h, &HubFocus::Orchestrator),
             Action::HubCard(n) => match cards(h).into_iter().nth(n as usize - 1) {
-                Some(f) if f == focus => self.open_hub_card(&s, h, &f),
-                Some(f) => self.focus_hub_card(&s.id, f),
+                Some(f) => {
+                    self.focus_page();
+                    if f == focus {
+                        self.open_hub_card(&s, h, &f);
+                    } else {
+                        self.focus_hub_card(&s.id, f);
+                    }
+                }
                 None => self.notice(format!("No card {n}")),
             },
+            Action::HubLeft => {
+                self.focus_page();
+                self.hub_move(Dir::Left);
+            }
+            Action::HubRight => {
+                self.focus_page();
+                self.hub_move(Dir::Right);
+            }
             Action::HubNext | Action::HubPrev => {
+                self.focus_page();
                 let v = cards(h);
                 let (i, n) = (v.iter().position(|f| *f == focus).unwrap_or(0), v.len());
                 let next = if a == Action::HubNext {
@@ -271,6 +325,19 @@ impl App {
             Action::HubArchive => self.run_action(Action::Archive),
             _ => {}
         }
+    }
+
+    /// Move the card focus the way the cards are laid out on screen.
+    pub(super) fn hub_move(&mut self, dir: Dir) {
+        let Some(s) = self.selected_hub() else { return };
+        let Some(h) = &s.hub else { return };
+        let v = cards(h);
+        let focus = self.hub_focus(&s.id, h);
+        let i = v.iter().position(|f| *f == focus).unwrap_or(0);
+        let cols = crate::ui::hub::grid_columns(self, s, h);
+        let next = grid_step(i, v.len(), live_cards(h), cols, dir);
+        let (id, f) = (s.id.clone(), v[next].clone());
+        self.focus_hub_card(&id, f);
     }
 
     fn focus_hub_card(&mut self, session_id: &str, f: HubFocus) {
@@ -895,6 +962,121 @@ pub mod tests {
         app.handle_key(code(KeyCode::Esc));
         assert!(!app.hub_ui_for("h1").show_log);
         assert_eq!(app.screen(), Screen::Hub);
+    }
+
+    #[test]
+    fn grid_steps() {
+        use Dir::*;
+        // Five live cards in three columns (0 1 2 / 3 4), two finished (5, 6).
+        let step = |i, d| grid_step(i, 7, 5, 3, d);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(0, d)), [0, 1, 0, 3]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(2, d)), [1, 2, 2, 4]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(3, d)), [3, 4, 0, 5]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(4, d)), [3, 4, 1, 5]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(5, d)), [5, 5, 4, 6]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(6, d)), [6, 6, 5, 6]);
+        // One column (or the list): up and down only.
+        let step = |i, d| grid_step(i, 3, 2, 1, d);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(0, d)), [0, 0, 0, 1]);
+        assert_eq!([Left, Right, Up, Down].map(|d| step(1, d)), [1, 1, 0, 2]);
+        // Nothing finished below the last row.
+        assert_eq!(grid_step(1, 2, 2, 2, Down), 1);
+    }
+
+    #[test]
+    fn page_focus_moves_between_cards_as_laid_out() {
+        let sub = |id: &str| HubFocus::Subagent(id.into());
+        let here = Some(Sel::Session("h1".into()));
+        let mut app = hub_app();
+        // Cards: orchestrator c1 c2 / a1, then finished a2 c3.
+        app.set_term_size(160, 50);
+        assert!(!app.page_focused());
+        app.handle_key(code(KeyCode::Tab));
+        assert!(app.page_focused());
+        assert_eq!(focus(&app), child("c1"));
+        let press = |app: &mut App, c: char| {
+            app.handle_key(key(c));
+            assert_eq!(app.sel, Some(Sel::Session("h1".into())));
+            focus(app)
+        };
+        assert_eq!(press(&mut app, 'l'), child("c2"));
+        assert_eq!(press(&mut app, 'l'), child("c2"), "end of the row");
+        assert_eq!(press(&mut app, 'j'), sub("a1"), "shorter last row");
+        assert_eq!(press(&mut app, 'j'), sub("a2"), "the finished ones");
+        assert_eq!(press(&mut app, 'l'), sub("a2"));
+        assert_eq!(press(&mut app, 'j'), child("c3"));
+        assert_eq!(press(&mut app, 'j'), child("c3"), "no wrap");
+        assert_eq!(press(&mut app, 'k'), sub("a2"));
+        assert_eq!(press(&mut app, 'k'), sub("a1"));
+        assert_eq!(press(&mut app, 'k'), HubFocus::Orchestrator);
+        assert_eq!(press(&mut app, 'h'), HubFocus::Orchestrator);
+        app.handle_key(code(KeyCode::Right));
+        app.handle_key(code(KeyCode::Down));
+        assert_eq!((focus(&app), &app.sel), (sub("a1"), &here));
+
+        // One column.
+        app.set_term_size(70, 80);
+        app.handle_key(key('1'));
+        assert_eq!(press(&mut app, 'l'), HubFocus::Orchestrator);
+        assert_eq!(press(&mut app, 'j'), child("c1"));
+        assert_eq!(press(&mut app, 'j'), child("c2"));
+        assert_eq!(press(&mut app, 'k'), child("c1"));
+        // Too short for cards: the list, whatever the width.
+        app.set_term_size(160, 18);
+        assert_eq!(press(&mut app, 'l'), child("c1"));
+        assert_eq!(press(&mut app, 'j'), child("c2"));
+        assert_eq!(press(&mut app, 'k'), child("c1"));
+    }
+
+    #[test]
+    fn page_focus_is_entered_and_left() {
+        let mut app = hub_app();
+        app.set_term_size(160, 50);
+        let here = Some(Sel::Session("h1".into()));
+        // Unfocused j/k move the sidebar.
+        app.handle_key(key('k'));
+        assert_ne!(app.sel, here);
+        app.handle_key(key('j'));
+        assert_eq!((&app.sel, app.page_focused()), (&here, false));
+        // Esc and the leader both give the keys back.
+        let leader = KeyEvent::new(app.leader.code, app.leader.mods);
+        for out in [code(KeyCode::Esc), leader] {
+            app.handle_key(key('l'));
+            assert!(app.page_focused());
+            app.handle_key(out);
+            assert!(!app.page_focused());
+            app.handle_key(key('k'));
+            assert_ne!(app.sel, here);
+            app.handle_key(key('j'));
+            assert_eq!(app.sel, here);
+        }
+        // So does selecting another row.
+        app.handle_key(code(KeyCode::Tab));
+        app.select_session("s1");
+        app.select_session("h1");
+        assert!(!app.page_focused());
+        // Enter and O open in one press and don't focus the page.
+        let mut app = hub_app();
+        app.set_term_size(160, 50);
+        for open in [code(KeyCode::Enter), key('O')] {
+            app.handle_key(open);
+            assert_eq!(app.screen(), Screen::Pane);
+            app.handle_key(code(KeyCode::Esc));
+            assert_eq!((app.screen(), app.page_focused()), (Screen::Hub, false));
+        }
+        // Opened from a focused page, the focus is still there afterwards.
+        app.handle_key(key('h'));
+        app.handle_key(code(KeyCode::Enter));
+        assert_eq!(app.screen(), Screen::Pane);
+        app.handle_key(code(KeyCode::Esc));
+        assert_eq!((app.screen(), app.page_focused()), (Screen::Hub, true));
+        // An open log takes j/k and esc first.
+        app.handle_key(key('L'));
+        app.handle_key(key('k'));
+        app.handle_key(key('k'));
+        assert_eq!(app.hub_ui_for("h1").log_scroll, 2);
+        app.handle_key(code(KeyCode::Esc));
+        assert!(app.page_focused() && !app.hub_ui_for("h1").show_log);
     }
 
     #[test]

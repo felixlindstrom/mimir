@@ -29,6 +29,8 @@ pub const SELECTED_BG: Color = Color::Rgb(0x1F, 0x30, 0x47);
 pub const SHADOW: Color = Color::Rgb(0x05, 0x07, 0x0A);
 pub const PURPLE: Color = Color::Rgb(0xD2, 0xA8, 0xFF);
 pub const CYAN: Color = Color::Rgb(0x56, 0xD4, 0xDD);
+/// How far the sidebar's text is blended into its background while the keys are elsewhere.
+pub const SIDEBAR_AWAY_DIM: f32 = 0.4;
 /// Left accent bar of the selected row / toasts.
 pub const ACCENT_BAR: &str = "▌";
 

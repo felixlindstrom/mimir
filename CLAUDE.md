@@ -74,4 +74,5 @@ A hub is a normal `Session` with `Session::hub` set (`mimir_core::hub::Hub`: orc
 ### TUI
 - `lib.rs` runs the event loop. An input thread and a connection thread feed one channel.
 - `app` (+ `app/factory.rs`) holds all client state and key handling and does no I/O. Messages for the daemon go into `outbox`, so the logic can be unit-tested without a daemon.
+- The hub overview and run page have a focused level like the board's (`App::page_focus`, `page_focused()`): unfocused, j/k move the sidebar; h/l, Tab or a number move into the page, where hjkl/arrows move inside it until Esc or the leader. Hub card movement uses the drawn column count (`ui::hub::grid_columns`). While the keys are elsewhere (`App::sidebar_away()`: a focused page, the board content level or insert mode) `draw_sidebar` dims the whole sidebar in one post-pass (`theme::SIDEBAR_AWAY_DIM`) and the selected row steps back.
 - `ui/` renders the screens (board, run, intake, gate). `keymap` holds modal key bindings, which users can override with `[keys]` in the config.

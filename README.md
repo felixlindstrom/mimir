@@ -120,6 +120,8 @@ returns to **normal** mode, where the keys below apply. `?` lists the keys for t
 | --- | --- |
 | `a` | Respond to what the run is waiting on |
 | `w` | Go to the pane of the agent that is asking |
+| `h` / `l` | Previous / next worker; also moves into the page |
+| `j` / `k` | Previous / next finding, once in the page |
 | `1`-`9` | Focus worker n (again: attach to it) |
 | `Enter` / `O` / `r` | Attach to the focused worker / orchestrator / reviewer |
 | `m` | Message the focused worker (or the orchestrator) |
@@ -131,6 +133,9 @@ returns to **normal** mode, where the keys below apply. `?` lists the keys for t
 | `S` | Run options (review, merge plan) |
 | `p` | Pause or resume |
 | `X` | Abort an active run, archive a finished one |
+
+Until you move into the page, `j` / `k` move the sidebar. `h`, `l`, `Tab` or a worker number
+give the page the keys; `Esc` (or the leader key) gives them back to the sidebar.
 
 **Intake** (the orchestrator has questions)
 
@@ -201,10 +206,11 @@ Opening a hub shows its overview: the orchestrator's summary and threads, a card
 
 | Key | On the overview |
 | --- | --- |
-| `Tab` / `Shift-Tab`, `1`-`9` | Focus a card (the same number again opens it) |
+| `h` / `l`, `Tab` / `Shift-Tab`, `1`-`9` | Focus a card (the same number again opens it) |
+| `hjkl` or arrows | Move between the cards as laid out, once in the page |
 | `Enter` | Open the focused agent: its terminal, or a subagent's transcript (read-only) |
 | `O` | Open the orchestrator |
-| `Esc` (or the leader key) | Back from an agent to the overview |
+| `Esc` (or the leader key) | Back from an agent to the overview, or from the overview's cards to the sidebar |
 | `x` | Close the focused child (its worktree stays) |
 | `d` | Diff of the focused child's folder |
 | `L` | The whole activity log |

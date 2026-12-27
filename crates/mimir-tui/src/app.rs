@@ -621,6 +621,9 @@ pub struct App {
     /// A pane attached from a run screen or a hub's overview (shown with the pane view;
     /// esc returns).
     pub run_pane: Option<Id>,
+    /// The sidebar selection whose hub overview or run page has the keys (hjkl move inside
+    /// it). Compared with `sel`, so a focus left behind does nothing.
+    pub page_focus: Option<Sel>,
     /// Overview state per hub session.
     pub hub_ui: HashMap<Id, HubUi>,
     pub run_ui: Option<RunUi>,
@@ -729,6 +732,7 @@ impl App {
             pending_run: None,
             pending_target: None,
             run_pane: None,
+            page_focus: None,
             run_ui: None,
             hub_ui: HashMap::new(),
             intake_ui: None,
@@ -865,6 +869,41 @@ impl App {
         }
     }
 
+    /// The hub overview or run page has the keys (see `page_focus`).
+    pub fn page_focused(&self) -> bool {
+        matches!(self.screen(), Screen::Hub | Screen::Run)
+            && self.page_focus.is_some()
+            && self.page_focus == self.sel
+    }
+
+    /// The keys go somewhere other than the sidebar: a focused page, the board's
+    /// content level or a pane being typed in.
+    pub fn sidebar_away(&self) -> bool {
+        self.page_focused()
+            || self.mode == Mode::Insert
+            || (self.screen() == Screen::Board && self.board.focus == BoardFocus::Content)
+    }
+
+    /// Give the keys to the hub overview or run page on screen.
+    fn focus_page(&mut self) {
+        if matches!(self.screen(), Screen::Hub | Screen::Run) {
+            self.page_focus = self.sel.clone();
+        }
+    }
+
+    /// j/k (and up/down) on a focused page.
+    fn page_vertical(&mut self, down: bool) {
+        match self.screen() {
+            Screen::Hub => self.hub_move(if down { hub::Dir::Down } else { hub::Dir::Up }),
+            Screen::Run => self.factory_action(if down {
+                Action::RunNextFinding
+            } else {
+                Action::RunPrevFinding
+            }),
+            _ => {}
+        }
+    }
+
     pub fn selected_project(&self) -> Option<&Project> {
         let pid = match self.sel.as_ref().map(Sel::canonical) {
             Some(Sel::Project(id)) => id,
@@ -915,6 +954,7 @@ impl App {
     fn set_sel(&mut self, s: Sel) {
         if self.sel.as_ref() != Some(&s) {
             self.run_pane = None;
+            self.page_focus = None;
             if s == Sel::Usage {
                 // Opening the usage view asks for fresh numbers.
                 self.send(ClientMsg::RefreshUsage);
@@ -1739,6 +1779,8 @@ impl App {
             } else if self.screen() == Screen::Board && self.board.focus != BoardFocus::Sidebar {
                 // All the way out of the board, back to the sidebar.
                 self.board.focus = BoardFocus::Sidebar;
+            } else if self.page_focused() {
+                self.page_focus = None;
             } else if self.run_pane.is_some() {
                 // Back from an attached run pane to the run screen.
                 self.run_action(Action::Back);
@@ -1777,6 +1819,10 @@ impl App {
         let ctx = self.screen().ctx();
         match self.keymap.lookup(&mut self.pending_keys, spec, ctx) {
             Lookup::Action(a) => {
+                // On a focused page, what moves the sidebar moves inside the page.
+                if self.page_focused() && matches!(a, Action::SelectNext | Action::SelectPrev) {
+                    return self.page_vertical(a == Action::SelectNext);
+                }
                 let a = if self.screen() == Screen::Board {
                     match self.board_focus_action(a) {
                         Some(a) => a,
@@ -1911,6 +1957,8 @@ impl App {
             | Action::RunAbort
             | Action::RunNextFinding
             | Action::RunPrevFinding
+            | Action::RunPrevWorker
+            | Action::RunNextWorker
             | Action::RunArchive
             | Action::RunPlan
             | Action::RunOptions
@@ -1933,6 +1981,8 @@ impl App {
             | Action::HubCard(_)
             | Action::HubNext
             | Action::HubPrev
+            | Action::HubLeft
+            | Action::HubRight
             | Action::HubOrchestrator
             | Action::HubCloseChild
             | Action::HubLog

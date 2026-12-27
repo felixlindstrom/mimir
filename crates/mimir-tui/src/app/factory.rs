@@ -224,6 +224,11 @@ impl App {
     }
 
     pub(super) fn back(&mut self) {
+        // First out of the page, back to the sidebar.
+        if self.page_focused() {
+            self.page_focus = None;
+            return;
+        }
         match self.screen() {
             Screen::Pane if self.run_pane.is_some() => {
                 self.run_pane = None;
@@ -538,6 +543,7 @@ impl App {
                     return self.notice(format!("No worker {n}"));
                 };
                 let (pane, name) = (w.pane_id.clone(), w.name.clone());
+                self.focus_page();
                 let ui = self.run_ui_mut().expect("run selected");
                 if ui.worker == Some(idx) {
                     self.attach_run_pane(Some(pane), &name);
@@ -645,7 +651,27 @@ impl App {
                     }
                 }
             }
+            Action::RunNextWorker | Action::RunPrevWorker => {
+                // Intake and gate inherit the run keys but have no worker cards.
+                if self.screen() != Screen::Run {
+                    return;
+                }
+                self.focus_page();
+                // The run page draws at most nine workers.
+                let n = r.workers.len().min(9);
+                if n == 0 {
+                    return;
+                }
+                let ui = self.run_ui_mut().expect("run selected");
+                ui.worker = match (a, ui.worker) {
+                    (Action::RunNextWorker, None) => Some(0),
+                    (Action::RunNextWorker, Some(i)) => Some((i + 1).min(n - 1)),
+                    (_, Some(i)) => i.checked_sub(1),
+                    (_, None) => None,
+                };
+            }
             Action::RunNextFinding | Action::RunPrevFinding => {
+                self.focus_page();
                 let n = r.findings.len();
                 if n == 0 {
                     return;
@@ -2191,6 +2217,77 @@ mod tests {
     }
 
     #[test]
+    fn run_page_focus() {
+        let mut app = app();
+        select(&mut app, "r1aaaaaa");
+        let here = Some(Sel::Run("r1aaaaaa".into()));
+        let workers = app.selected_run().unwrap().workers.len().min(9);
+        let findings = app.selected_run().unwrap().findings.len();
+        assert!(workers > 1 && findings > 1);
+        // Unfocused j moves the sidebar.
+        app.handle_key(key('j'));
+        assert_ne!(app.sel, here);
+        app.handle_key(key('k'));
+        assert_eq!((&app.sel, app.page_focused()), (&here, false));
+        // h/l move over the workers, down to none (the orchestrator).
+        let ui = |app: &App| app.run_ui_for("r1aaaaaa");
+        app.handle_key(key('l'));
+        assert_eq!((ui(&app).worker, app.page_focused()), (Some(0), true));
+        for _ in 0..workers + 1 {
+            app.handle_key(key('l'));
+        }
+        assert_eq!(ui(&app).worker, Some(workers - 1), "no wrap");
+        for _ in 0..workers {
+            app.handle_key(key('h'));
+        }
+        assert_eq!(ui(&app).worker, None);
+        app.handle_key(code(KeyCode::Left));
+        assert_eq!(ui(&app).worker, None);
+        // j/k move over the findings.
+        app.handle_key(key('j'));
+        assert_eq!(ui(&app).finding, 1);
+        app.handle_key(key('k'));
+        app.handle_key(code(KeyCode::Up));
+        assert_eq!((ui(&app).finding, &app.sel), (findings - 1, &here));
+        // The open log takes j/k first.
+        app.handle_key(key('L'));
+        app.handle_key(key('k'));
+        assert_eq!(ui(&app).finding, findings - 1);
+        app.handle_key(code(KeyCode::Esc));
+        assert!(app.page_focused() && !ui(&app).log_focus);
+        // Without findings j does nothing.
+        let mut st = app.state.clone();
+        st.runs
+            .iter_mut()
+            .find(|r| r.id == "r1aaaaaa")
+            .unwrap()
+            .findings
+            .clear();
+        app.handle_server(crate::protocol::ServerMsg::State(st));
+        app.handle_key(key('j'));
+        assert_eq!(app.sel, here);
+        // Esc: out of the page, then to the board.
+        app.handle_key(code(KeyCode::Esc));
+        assert_eq!((app.screen(), app.page_focused()), (Screen::Run, false));
+        app.handle_key(code(KeyCode::Esc));
+        assert_eq!(app.screen(), Screen::Board);
+    }
+
+    #[test]
+    fn intake_and_gate_have_no_page_focus() {
+        for (id, screen) in [("r2bbbbbb", Screen::Intake), ("r3cccccc", Screen::Gate)] {
+            let mut app = app();
+            select(&mut app, id);
+            assert_eq!(app.screen(), screen);
+            app.handle_key(key('h'));
+            app.handle_key(key('l'));
+            assert!(!app.page_focused() && app.run_ui.is_none());
+            app.handle_key(key('j'));
+            assert_ne!(app.sel, Some(Sel::Run(id.into())));
+        }
+    }
+
+    #[test]
     fn hjkl_move_the_sidebar_on_the_board() {
         let mut app = app();
         app.handle_key(key('g'));
@@ -3014,6 +3111,7 @@ mod tests {
         app.handle_key(key('L'));
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
         assert!(!app.run_ui.as_ref().unwrap().log_focus);
+        app.handle_key(code(KeyCode::Esc)); // out of the page, which l moved into
         app.handle_key(key('j'));
         assert_ne!(app.sel, Some(Sel::Run("r1aaaaaa".into())));
     }

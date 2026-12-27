@@ -53,6 +53,17 @@ pub struct Areas {
     pub status: Rect,
 }
 
+impl Areas {
+    /// Where screens without panes are drawn: everything from the tabs down.
+    pub fn page(&self) -> Rect {
+        Rect {
+            y: self.tabs.y,
+            height: self.term.bottom().saturating_sub(self.tabs.y),
+            ..self.term
+        }
+    }
+}
+
 /// Screen layout; also used to compute the PTY size. `sidebar_width` is the
 /// sidebar's text width (None = hidden); it is clamped to the terminal width.
 pub fn layout(area: Rect, sidebar_width: Option<u16>) -> Areas {
@@ -288,8 +299,8 @@ pub fn sidebar_lines(app: &App, width: u16) -> (Vec<Line<'static>>, Option<usize
                 spans
             }
         };
-        // Once the keys have moved into the board, its sidebar row steps back.
-        let away = matches!(row, Row::Board) && app.board.focus != crate::app::BoardFocus::Sidebar;
+        // Once the keys have moved elsewhere, the selected row steps back.
+        let away = app.sidebar_away();
         let mut gutter = vec![Span::raw(" "), Span::raw(" ")];
         if selected && away {
             sel_idx = Some(lines.len());
@@ -411,6 +422,24 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
             f.buffer_mut().set_style(r, Style::default().bg(bg));
         }
         f.render_widget(line, r);
+    }
+    if app.sidebar_away() {
+        dim_sidebar(f, app, area);
+    }
+}
+
+/// Fade the sidebar's foregrounds toward its background: the keys are somewhere else.
+fn dim_sidebar(f: &mut Frame, app: &App, mut area: Rect) {
+    // A separator being dragged keeps its highlight.
+    if app.sidebar_drag {
+        area.width = area.width.saturating_sub(1);
+    }
+    let buf = f.buffer_mut();
+    let area = area.intersection(buf.area);
+    for pos in area.positions() {
+        let cell = &mut buf[pos];
+        // `mix` leaves non-RGB colours (including Reset) as they are below the midpoint.
+        cell.fg = theme::mix(cell.fg, theme::SIDEBAR, theme::SIDEBAR_AWAY_DIM);
     }
 }
 
@@ -872,9 +901,45 @@ pub fn footer_hint(app: &App) -> String {
             ),
         };
     }
+    if app.page_focused() {
+        let enter = if screen == Screen::Hub {
+            k(Action::HubOpen)
+        } else {
+            k(Action::RunAttach)
+        };
+        let back = format!("{}/{} back", k(Action::Back), app.leader);
+        return if screen == Screen::Hub {
+            format!(
+                "hjkl move · {enter} open · {} close child · {} diff · {} log · {back}",
+                k(Action::HubCloseChild),
+                k(Action::HubDiff),
+                k(Action::HubLog)
+            )
+        } else {
+            format!(
+                "h/l worker · j/k finding · {enter} attach · {} answer · {} message · {back}",
+                k(Action::RunAnswer),
+                k(Action::RunMessage)
+            )
+        };
+    }
     let ctx = screen.ctx();
     let mut parts: Vec<String> = vec![];
     let mut seen_family = vec![];
+    // The keys that move into the page come first, so that they aren't cut off.
+    match screen {
+        Screen::Hub => parts.push(format!(
+            "{}/{} into cards",
+            k(Action::HubLeft),
+            k(Action::HubRight)
+        )),
+        Screen::Run => parts.push(format!(
+            "{}/{} into page",
+            k(Action::RunPrevWorker),
+            k(Action::RunNextWorker)
+        )),
+        _ => {}
+    }
     for a in app.keymap.actions_in(ctx) {
         if a.short().is_empty() {
             continue;
@@ -895,6 +960,10 @@ pub fn footer_hint(app: &App) -> String {
                 | Action::RunPrevFinding
                 | Action::IntakePrev
                 | Action::HubPrev
+                | Action::HubLeft
+                | Action::HubRight
+                | Action::RunPrevWorker
+                | Action::RunNextWorker
         ) {
             continue;
         }
@@ -922,11 +991,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_header(f, app, a.header);
         draw_term(f, app, a.term);
     } else {
-        let main = Rect {
-            y: a.tabs.y,
-            height: a.term.bottom().saturating_sub(a.tabs.y),
-            ..a.term
-        };
+        let main = a.page();
         common::fill_bg(f, main);
         match (screen, app.selected_run()) {
             (Screen::Board, _) => board::draw(f, app, main),
@@ -944,15 +1009,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
     }
     draw_status(f, app, a.status);
-    draw_toast(
-        f,
-        app,
-        Rect {
-            y: a.tabs.y,
-            height: a.term.bottom().saturating_sub(a.tabs.y),
-            ..a.term
-        },
-    );
+    draw_toast(f, app, a.page());
     if let Some(m) = &app.modal {
         draw_modal(f, app, m);
     }
@@ -2740,6 +2797,102 @@ mod tests {
         assert!(s.contains("hjkl move"), "{s}");
         let (bg, s) = row_bg(&app).unwrap();
         assert_eq!(bg, theme::SELECTED_BG, "{s}");
+    }
+
+    #[test]
+    fn page_focus_render() {
+        let mut app = factory_app();
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+        app.sel = Some(crate::sidebar::Sel::Run("r1aaaaaa".into()));
+        assert_eq!(app.screen(), Screen::Run);
+        // The selected sidebar row's background and the whole screen.
+        let selected = |app: &App| {
+            let (s, buf) = render(app, 140, 30);
+            let y = (0..30)
+                .find(|&y| buf[(0, y)].symbol() == theme::ACCENT_BAR)
+                .expect(&s);
+            (buf[(SIDEBAR_WIDTH - 1, y)].bg, s)
+        };
+        let (bg, s) = selected(&app);
+        assert_eq!(bg, theme::SELECTED_BG);
+        assert!(s.contains("h/l into page"), "{s}");
+        press(&mut app, KeyCode::Char('l'));
+        let (bg, s) = selected(&app);
+        dump("run page-focused", &s);
+        assert_eq!(bg, theme::RAISED);
+        assert!(s.contains("h/l worker · j/k finding"), "{s}");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(selected(&app).0, theme::SELECTED_BG);
+    }
+
+    #[test]
+    fn sidebar_dims_while_the_keys_are_elsewhere() {
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+        // The foregrounds of an unselected row's title and of a row waiting on the user.
+        let colors = |app: &App, plain: &str, alert: &str| {
+            let (s, buf) = render(app, 140, 40);
+            let fg = |text: &str| {
+                let (x, y) = (0..40)
+                    .find_map(|y| {
+                        let line: String =
+                            (0..SIDEBAR_WIDTH).map(|x| buf[(x, y)].symbol()).collect();
+                        let at = line.find(text)?;
+                        Some((line[..at].chars().count() as u16, y))
+                    })
+                    .expect(&s);
+                buf[(x, y)].fg
+            };
+            (fg(plain), fg(alert))
+        };
+        let dimmed = |c| theme::mix(c, theme::SIDEBAR, theme::SIDEBAR_AWAY_DIM);
+        let check = |app: &mut App, enter: &[KeyCode], leave: KeyEvent| {
+            assert!(!app.sidebar_away());
+            let (plain, alert) = colors(app, "▦ Board", "Needs you");
+            for &c in enter {
+                app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+            }
+            assert!(app.sidebar_away());
+            let away = colors(app, "▦ Board", "Needs you");
+            // The header pulses with the frame, which does not advance here.
+            assert_eq!(away, (dimmed(plain), dimmed(alert)));
+            assert_ne!(away.0, plain);
+            assert_ne!(away.0, away.1);
+            app.handle_key(leave);
+            assert!(!app.sidebar_away());
+            assert_eq!(colors(app, "▦ Board", "Needs you"), (plain, alert));
+        };
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        // A focused run page.
+        let mut app = factory_app();
+        app.sel = Some(crate::sidebar::Sel::Run("r1aaaaaa".into()));
+        check(&mut app, &[KeyCode::Char('l')], esc);
+
+        // The board's content level: the Board row is selected, so compare another one.
+        let mut app = factory_app();
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('b'));
+        let (plain, _) = colors(&app, "Needs you", "Needs you");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.sidebar_away());
+        assert_eq!(colors(&app, "Needs you", "Needs you").0, dimmed(plain));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(colors(&app, "Needs you", "Needs you").0, plain);
+
+        // Typing in a pane, left with the leader.
+        let mut app = app_with_state();
+        assert!(!app.sidebar_away());
+        let row = |app: &App| {
+            let (s, buf) = render(app, 140, 40);
+            let (_, y) = find(&s, "workers ").expect(&s);
+            buf[(2, y)].fg
+        };
+        let plain = row(&app);
+        app.mode = Mode::Insert;
+        assert_eq!(row(&app), dimmed(plain));
+        app.handle_key(app.leader.to_event());
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(row(&app), plain);
     }
 
     #[test]

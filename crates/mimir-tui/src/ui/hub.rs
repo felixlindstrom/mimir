@@ -5,7 +5,7 @@ use super::common::{card_time, card_title, fill_bg, panel, toolbar, truncate};
 use super::run::draw_log;
 use super::run_tokens::{TokenView, draw_view, view_height};
 use super::{fmt_tokens_short, popup};
-use crate::app::hub::{AgentView, agent_view_size, cards};
+use crate::app::hub::{AgentView, agent_view_size, cards, live_cards};
 use crate::app::{App, HubFocus};
 use crate::keymap::Action;
 use crate::model::{Session, Status, now_secs};
@@ -31,21 +31,25 @@ const DOING_FRESH_SECS: u64 = 30;
 /// Fewest rows that leave room for the token panel.
 const TOKENS_MIN_H: u16 = 30;
 
-pub fn draw(f: &mut Frame, app: &App, s: &Session, area: Rect) {
-    let Some(h) = &s.hub else { return };
-    let now = now_secs();
-    let ui = app.hub_ui_for(&s.id);
+/// The overview's parts and their contents.
+struct Page<'a> {
+    summary: Vec<Line<'static>>,
+    threads: Vec<Line<'static>>,
+    queued: Option<Line<'static>>,
+    tokens: TokenView<'a>,
+    head: Rect,
+    sum: Rect,
+    thr: Rect,
+    queue: Rect,
+    /// Cards, tokens and log.
+    rest: Rect,
+}
+
+fn page<'a>(s: &'a Session, h: &'a Hub, area: Rect, now: u64) -> Page<'a> {
     let w = area.width as usize;
     let summary = summary_lines(h, w, now, if area.height >= TOKENS_MIN_H { 4 } else { 2 });
     let threads = thread_lines(h, w, (area.height as usize / 5).clamp(2, 10));
     let queued = queued_line(s, h, w);
-    let tokens = token_view(s, h, now);
-    let tokens_h = if area.height >= TOKENS_MIN_H && tokens.total.total() > 0 {
-        view_height(&tokens, area.width)
-    } else {
-        0
-    };
-    let cards_h = cards_height(h, area.width);
     let [head, sum, thr, queue, rest] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(summary.len() as u16),
@@ -54,36 +58,83 @@ pub fn draw(f: &mut Frame, app: &App, s: &Session, area: Rect) {
         Constraint::Min(3),
     ])
     .areas(area);
-    header(f, app, s, h, head, now);
-    f.render_widget(Paragraph::new(summary), sum);
-    f.render_widget(Paragraph::new(threads), thr);
-    if let Some(l) = queued {
-        f.render_widget(l, queue);
+    Page {
+        summary,
+        threads,
+        queued,
+        tokens: token_view(s, h, now),
+        head,
+        sum,
+        thr,
+        queue,
+        rest,
+    }
+}
+
+impl Page<'_> {
+    /// The cards, the token panel and the log within `rest`. The cards take what they
+    /// need; the log gets the rest, but always a few lines.
+    fn lower(&self, h: &Hub) -> [Rect; 3] {
+        let (area, rest) = (self.head.union(self.rest), self.rest);
+        let tokens_h = if area.height >= TOKENS_MIN_H && self.tokens.total.total() > 0 {
+            view_height(&self.tokens, area.width)
+        } else {
+            0
+        };
+        let log_min = if rest.height >= 24 { 7 } else { 4 };
+        let tokens_h = if rest.height >= tokens_h + log_min + 2 * CARD_H {
+            tokens_h
+        } else {
+            0
+        };
+        let room = rest.height.saturating_sub(tokens_h + log_min).max(3);
+        Layout::vertical([
+            Constraint::Length(cards_height(h, area.width).min(room)),
+            Constraint::Length(tokens_h),
+            Constraint::Min(0),
+        ])
+        .areas(rest)
+    }
+}
+
+pub fn draw(f: &mut Frame, app: &App, s: &Session, area: Rect) {
+    let Some(h) = &s.hub else { return };
+    let now = now_secs();
+    let ui = app.hub_ui_for(&s.id);
+    let p = page(s, h, area, now);
+    let [agents, tok, log] = p.lower(h);
+    header(f, app, s, h, p.head, now);
+    f.render_widget(Paragraph::new(p.summary), p.sum);
+    f.render_widget(Paragraph::new(p.threads), p.thr);
+    if let Some(l) = p.queued {
+        f.render_widget(l, p.queue);
     }
     if ui.show_log {
-        return draw_log(f, &h.log, true, ui.log_scroll, rest);
+        return draw_log(f, &h.log, true, ui.log_scroll, p.rest);
     }
-    // The cards take what they need; the log gets the rest, but always a few lines.
-    let log_min = if rest.height >= 24 { 7 } else { 4 };
-    let tokens_h = if rest.height >= tokens_h + log_min + 2 * CARD_H {
-        tokens_h
-    } else {
-        0
-    };
-    let room = rest.height.saturating_sub(tokens_h + log_min).max(3);
-    let [agents, tok, log] = Layout::vertical([
-        Constraint::Length(cards_h.min(room)),
-        Constraint::Length(tokens_h),
-        Constraint::Min(0),
-    ])
-    .areas(rest);
     draw_cards(f, app, s, h, agents, now);
-    if tokens_h > 0 {
-        draw_view(f, &tokens, tok, now);
+    if tok.height > 0 {
+        draw_view(f, &p.tokens, tok, now);
     }
     if log.height > 2 {
         draw_log(f, &h.log, false, 0, log);
     }
+}
+
+/// Columns the live cards are drawn in: 1 when they are a list (or not drawn at all).
+pub fn grid_columns(app: &App, s: &Session, h: &Hub) -> usize {
+    if app.hub_ui_for(&s.id).show_log {
+        return 1;
+    }
+    let (cols, rows) = app.term_size;
+    let screen = super::layout(Rect::new(0, 0, cols, rows), app.sidebar_layout_width());
+    let [agents, ..] = page(s, h, screen.page(), now_secs()).lower(h);
+    let all = cards(h);
+    let focus = app.hub_focus(&s.id, h);
+    let at = all.iter().position(|f| *f == focus).unwrap_or(0);
+    let n_live = live_cards(h);
+    let grid = card_grid(agents, n_live, all.len() - n_live, at);
+    if grid.fits { grid.cols as usize } else { 1 }
 }
 
 /// Title, status, children and tokens; then the action chips.
@@ -489,16 +540,41 @@ fn columns(width: u16, live: usize) -> u16 {
 
 /// Rows the agents would like: every live one as a card, a line per finished one.
 fn cards_height(h: &Hub, width: u16) -> u16 {
-    let live = 1
-        + h.open_children().count()
-        + h.subagents
-            .iter()
-            .filter(|a| a.state == SubagentState::Running)
-            .count();
+    let live = live_cards(h);
     let finished = cards(h).len() - live;
     let rows = live.div_ceil(columns(width, live) as usize) as u16;
     // Finished ones never push the tokens and log away on their own.
     rows * CARD_H + (finished as u16).min(5) + u16::from(finished > 0)
+}
+
+/// How the live cards fit their area.
+struct Grid {
+    cols: u16,
+    height: u16,
+    /// Rows left for them beside the finished ones.
+    room: u16,
+    /// They are drawn as cards, not as a list.
+    fits: bool,
+}
+
+/// `at`: the focused card among all of them.
+fn card_grid(area: Rect, n_live: usize, n_done: usize, at: usize) -> Grid {
+    // The finished part: a line per agent under its heading when one is focused, else as
+    // many as are left over, at least the count.
+    let done_min = match (n_done as u16, at >= n_live) {
+        (0, _) => 0,
+        (_, false) => 1,
+        (n, true) => (n + 2).min((area.height / 2).max(4)).min(area.height),
+    };
+    let cols = columns(area.width, n_live);
+    let height = (n_live as u16).div_ceil(cols) * CARD_H;
+    let room = area.height - done_min;
+    Grid {
+        cols,
+        height,
+        room,
+        fits: height <= room,
+    }
 }
 
 /// Live agents as cards (or one line each when there is no room), finished ones as dimmed
@@ -512,17 +588,9 @@ fn draw_cards(f: &mut Frame, app: &App, s: &Session, h: &Hub, area: Rect, now: u
     let at = all.iter().position(|c| c.focus == focus).unwrap_or(0);
     let n_live = all.iter().take_while(|c| !c.finished).count();
     let (live, done) = all.split_at(n_live);
-    // The finished part: a line per agent under its heading when one is focused, else as
-    // many as are left over, at least the count.
-    let done_min = match (done.len() as u16, at >= n_live) {
-        (0, _) => 0,
-        (_, false) => 1,
-        (n, true) => (n + 2).min((area.height / 2).max(4)).min(area.height),
-    };
-    let cols = columns(area.width, n_live);
-    let grid_h = (n_live as u16).div_ceil(cols) * CARD_H;
-    let live_room = area.height - done_min;
-    let live_h = if grid_h <= live_room {
+    let grid = card_grid(area, n_live, done.len(), at);
+    let cols = grid.cols;
+    let live_h = if grid.fits {
         for (i, c) in live.iter().enumerate() {
             let row = Rect {
                 y: area.y + (i as u16 / cols) * CARD_H,
@@ -533,11 +601,11 @@ fn draw_cards(f: &mut Frame, app: &App, s: &Session, h: &Hub, area: Rect, now: u
                 .split(row);
             draw_card(f, app, c, i, i == at, cells[i % cols as usize]);
         }
-        grid_h
+        grid.height
     } else {
         // One line each, plus two of details under the focused one.
         let want = n_live as u16 + if at < n_live { 2 } else { 0 };
-        let hgt = want.min(live_room);
+        let hgt = want.min(grid.room);
         list(
             f,
             live,
